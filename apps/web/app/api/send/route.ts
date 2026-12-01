@@ -5,7 +5,9 @@ import {
   buildSendTransaction,
   checkRecipient,
   describeProblem,
+  getMintInfo,
   getTokenBalance,
+  minorToBaseUnits,
 } from "@draw/core";
 import { chain } from "@/lib/chain";
 import { publicEnv } from "@/lib/env";
@@ -54,14 +56,16 @@ export async function POST(request: NextRequest) {
 
     // Re-read the balance rather than trusting the amount. The client shows a
     // figure that was true when the page loaded; this one is true now.
-    const amount = BigInt(Math.round((amountMinor / 100) * 1_000_000));
+    // Integer maths in the mint's own decimals rather than a float times 1e6.
+    const { decimals } = await getMintInfo(rpc, publicEnv.debtMint);
+    const amount = minorToBaseUnits(amountMinor, decimals);
     const held = await getTokenBalance(rpc, publicEnv.debtMint, from);
 
     if (amount > held) {
       return jsonError(
         400,
         "insufficient_balance",
-        `You have $${(Number(held) / 1_000_000).toFixed(2)} to send.`,
+        `You have $${(Number(held) / 10 ** decimals).toFixed(2)} to send.`,
       );
     }
 
