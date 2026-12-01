@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { waitForConfirmation } from "@draw/core";
 import { chain } from "@/lib/chain";
 import { coSignTransaction } from "@/lib/feePayer";
+import { verify } from "@/lib/buildToken";
 import { resolveMerchant } from "@/lib/merchants";
 import { notifyMerchant } from "@/lib/webhooks";
 import { handleApiError, jsonError } from "@/lib/api";
@@ -9,12 +11,15 @@ import { handleApiError, jsonError } from "@/lib/api";
 export const dynamic = "force-dynamic";
 
 const bodySchema = z.object({
-  sessionId: z.string().min(1),
   /** Base64 wire transaction, already signed by the user's wallet. */
   transaction: z.string().min(1),
-  /** Where the checkout was opened from. Decides who gets told. */
+  /** Returned by the build route alongside the transaction. */
+  buildToken: z.string().min(1),
+  // Older clients send these. They are ignored: the merchant, amount and
+  // session now come from the build token, which the client cannot alter.
+  sessionId: z.string().optional(),
   origin: z.string().optional(),
-  amountMinor: z.number().int().positive().optional(),
+  amountMinor: z.number().optional(),
   currency: z.string().optional(),
   reference: z.string().optional(),
 });
@@ -22,16 +27,20 @@ const bodySchema = z.object({
 /**
  * POST /api/tx/submit
  *
- * The user has signed. We add the fee payer signature and send it.
+ * The user has signed. We check this is a transaction Draw built, add the fee
+ * payer signature, simulate, send, and wait for the cluster to confirm it.
+ *
+ * The build-token check comes before the fee payer signs anything. Without it
+ * this route would co-sign whatever a client posted, including a transfer out
+ * of the fee payer (safety checklist S-1).
  *
  * Simulation runs first, deliberately. A transaction that is going to fail
  * should fail here, where we can explain it, rather than on chain where the
  * user has already committed and sees only a signature that went nowhere.
  *
- * Once it lands, the merchant is told server to server. That notification is
- * what a merchant should ship goods against — never the postMessage the
- * browser receives, which is exactly what `@draw/sdk` has always said and what
- * this route did not honour until now.
+ * The merchant is told only once the payment is confirmed, and only with the
+ * merchant and amount resolved at build time (S-2). That notification is what a
+ * merchant should ship goods against, never the postMessage the browser gets.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -40,7 +49,15 @@ export async function POST(request: NextRequest) {
       return jsonError(400, "invalid_request", "That request was malformed.");
     }
 
-    const { sessionId, origin, amountMinor, currency, reference } = parsed.data;
+    const check = verify(parsed.data.buildToken, parsed.data.transaction);
+    if (!check.ok) {
+      console.warn("[draw:submit] refused transaction:", check.reason);
+      return check.reason === "expired"
+        ? jsonError(400, "expired", "That took too long to confirm. Nothing was charged. Please try again.")
+        : jsonError(403, "not_built_by_draw", "That transaction wasn't prepared by Draw. Nothing was charged.");
+    }
+    const { claims } = check;
+
     const { rpc } = chain();
     const signed = await coSignTransaction(parsed.data.transaction);
 
@@ -69,25 +86,36 @@ export async function POST(request: NextRequest) {
       })
       .send();
 
-    // The money has moved. Tell the merchant.
-    //
-    // Resolved from the origin rather than taken from the request, the same way
-    // the payee is — a client that could name the recipient of the webhook
-    // could point somebody else's confirmation at a server it controls.
+    // Accepted by a node is not the same as happened. Wait for it.
+    const outcome = await waitForConfirmation(rpc, signature, BigInt(claims.lastValidBlockHeight));
+
+    if (outcome === "failed") {
+      return jsonError(400, "failed_on_chain", "That payment failed on the network. Nothing was charged.", {
+        signature,
+      });
+    }
+    if (outcome === "expired") {
+      return jsonError(400, "expired", "That payment didn't go through in time. Nothing was charged. Please try again.", {
+        signature,
+      });
+    }
+
+    // Tell the merchant, but only about a confirmed payment, and only the
+    // merchant and amount resolved when the transaction was built.
     //
     // Awaited rather than fired and forgotten: serverless kills the process the
     // moment the response is returned, and a background promise dies with it.
     let notified = false;
 
-    if (origin && amountMinor) {
-      const merchant = await resolveMerchant(origin);
+    if (outcome === "confirmed" && claims.kind === "draw" && claims.merchantOrigin && claims.amountMinor) {
+      const merchant = await resolveMerchant(claims.merchantOrigin);
       if (merchant) {
         const result = await notifyMerchant({
           merchant,
-          sessionId,
-          reference,
-          amountMinor,
-          currency: currency ?? "USD",
+          sessionId: claims.sessionId ?? "checkout",
+          reference: claims.sessionId,
+          amountMinor: claims.amountMinor,
+          currency: "USD",
           signature,
           paid: true,
         });
@@ -97,6 +125,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       signature,
+      // "confirmed", or "timeout" when we stopped waiting and the outcome is
+      // not yet known. The client says so instead of claiming success.
+      status: outcome,
       computeUnits: simulation.value.unitsConsumed?.toString() ?? null,
       // Whether the shop has been told yet. The payment stands either way.
       notified,

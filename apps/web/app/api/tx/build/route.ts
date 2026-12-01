@@ -13,6 +13,7 @@ import { publicEnv, serverEnv } from "@/lib/env";
 import { getFeePayer } from "@/lib/feePayer";
 import { resolveMerchant } from "@/lib/merchants";
 import { handleApiError, jsonError } from "@/lib/api";
+import { issueFor } from "@/lib/buildToken";
 
 export const dynamic = "force-dynamic";
 
@@ -112,8 +113,20 @@ export async function POST(request: NextRequest) {
       skipSetupCheck: true,
     });
 
+    // Binds this exact transaction, and the merchant and amount resolved here,
+    // so submit co-signs nothing else and notifies no one else (S-1, S-2).
+    const buildToken = issueFor(built.wireTransaction, {
+      kind: "draw",
+      user,
+      sessionId,
+      merchantOrigin: merchantRecord?.origin ?? null,
+      amountMinor,
+      lastValidBlockHeight: built.lastValidBlockHeight.toString(),
+    });
+
     return NextResponse.json({
       transaction: built.wireTransaction,
+      buildToken,
       sizeBytes: built.sizeBytes,
       blockhash: built.blockhash,
       lastValidBlockHeight: built.lastValidBlockHeight.toString(),

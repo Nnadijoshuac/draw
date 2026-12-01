@@ -9,3 +9,5 @@ export * from "./pyth";
 export * from "./transaction";
 export * from "./quote";
 export * from "./amounts";
+export * from "./buildToken";
+export * from "./confirm";

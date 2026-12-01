@@ -76,14 +76,9 @@ async function main(): Promise<void> {
   const submitted = await fetch(`${APP}/api/tx/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      sessionId: REFERENCE,
-      transaction: wire,
-      origin: SHOP,
-      amountMinor: AMOUNT_MINOR,
-      currency: "USD",
-      reference: REFERENCE,
-    }),
+    // The merchant and amount travel inside the build token now; the server
+    // ignores anything else the client says about them.
+    body: JSON.stringify({ transaction: wire, buildToken: built.buildToken }),
   }).then((r) => r.json());
 
   if (submitted.error) {

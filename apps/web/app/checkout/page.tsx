@@ -148,18 +148,19 @@ function Checkout() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          sessionId: reference ?? "checkout",
           transaction: signed,
-          // So the server knows who to notify. It re-resolves the merchant
-          // from this origin rather than trusting anything else we send.
-          origin: merchantOrigin ?? undefined,
-          amountMinor,
-          currency: "USD",
-          reference,
+          // Proves this is the transaction the server built. The merchant and
+          // amount to notify travel inside it, so nothing else is sent.
+          buildToken: built.buildToken,
         }),
       });
       const submitted = await submitRes.json();
       if (!submitRes.ok) throw new Error(submitted.error ?? "Payment failed");
+      if (submitted.status === "timeout") {
+        throw new Error(
+          "Your payment was sent but isn't confirmed yet. Check your portfolio in a minute before trying again.",
+        );
+      }
 
       setSignature(submitted.signature);
       setPhase("paid");

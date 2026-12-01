@@ -11,6 +11,7 @@ import { chain } from "@/lib/chain";
 import { publicEnv, serverEnv } from "@/lib/env";
 import { getFeePayer } from "@/lib/feePayer";
 import { handleApiError, jsonError } from "@/lib/api";
+import { issueFor } from "@/lib/buildToken";
 
 export const dynamic = "force-dynamic";
 
@@ -76,6 +77,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       transaction: built.wireTransaction,
+      buildToken: issueFor(built.wireTransaction, {
+        kind: "repay",
+        user: owner,
+        sessionId: "repay",
+        lastValidBlockHeight: built.lastValidBlockHeight.toString(),
+      }),
       sizeBytes: built.sizeBytes,
       labels: built.labels,
       repaidUsd: plan.repaidUsd.toFixed(2),

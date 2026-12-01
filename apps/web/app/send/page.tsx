@@ -90,10 +90,13 @@ function Send() {
       const submitRes = await fetch("/api/tx/submit", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId: "send", transaction: signed }),
+        body: JSON.stringify({ transaction: signed, buildToken: built.buildToken }),
       });
       const submitted = await submitRes.json();
       if (!submitRes.ok) throw new Error(submitted.error ?? "That transfer failed");
+      if (submitted.status === "timeout") {
+        throw new Error("Your transfer was sent but isn't confirmed yet. Check your balance in a minute before trying again.");
+      }
 
       setSignature(submitted.signature);
       setPhase("sent");
