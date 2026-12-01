@@ -3,10 +3,14 @@ import { address } from "@solana/kit";
 import Decimal from "decimal.js";
 import { z } from "zod";
 import {
+  SETUP_RENT_LAMPORTS,
   buildDrawTransaction,
   buildQuote,
+  canDraw,
   checkRecipient,
   describeProblem,
+  parseAllowlist,
+  sponsorshipRecord,
 } from "@draw/core";
 import { chain } from "@/lib/chain";
 import { publicEnv, serverEnv } from "@/lib/env";
@@ -64,6 +68,19 @@ export async function POST(request: NextRequest) {
     const { rpc } = chain();
     const user = address(owner);
 
+    // Beta gate. Only drawing is restricted; repay, withdraw and send never are.
+    if (
+      !canDraw(user, parseAllowlist(serverEnv.betaAllowlist), {
+        requireAllowlist: serverEnv.requireAllowlist,
+      })
+    ) {
+      return jsonError(
+        403,
+        "not_in_beta",
+        "Draw is in a small private beta right now, and this wallet isn't on the list yet.",
+      );
+    }
+
     const merchantRecord = origin ? await resolveMerchant(origin) : null;
 
     if (origin && !merchantRecord) {
@@ -115,6 +132,12 @@ export async function POST(request: NextRequest) {
 
     // Binds this exact transaction, and the merchant and amount resolved here,
     // so submit co-signs nothing else and notifies no one else (S-1, S-2).
+    // First draws carry a rent top-up from the fee payer. Record every one (S-3).
+    const sponsored = built.labels.includes("sponsorRent") ? SETUP_RENT_LAMPORTS : 0n;
+    if (sponsored > 0n) {
+      console.info(sponsorshipRecord({ wallet: user, lamports: sponsored, stage: "built", sessionId }));
+    }
+
     const buildToken = issueFor(built.wireTransaction, {
       kind: "draw",
       user,
@@ -122,6 +145,7 @@ export async function POST(request: NextRequest) {
       merchantOrigin: merchantRecord?.origin ?? null,
       amountMinor,
       lastValidBlockHeight: built.lastValidBlockHeight.toString(),
+      ...(sponsored > 0n ? { sponsoredLamports: sponsored.toString() } : {}),
     });
 
     return NextResponse.json({

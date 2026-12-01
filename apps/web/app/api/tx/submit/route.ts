@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { waitForConfirmation } from "@draw/core";
+import { sponsorshipRecord, waitForConfirmation } from "@draw/core";
 import { chain } from "@/lib/chain";
 import { coSignTransaction } from "@/lib/feePayer";
 import { verify } from "@/lib/buildToken";
@@ -98,6 +98,18 @@ export async function POST(request: NextRequest) {
       return jsonError(400, "expired", "That payment didn't go through in time. Nothing was charged. Please try again.", {
         signature,
       });
+    }
+
+    if (outcome === "confirmed" && claims.sponsoredLamports) {
+      console.info(
+        sponsorshipRecord({
+          wallet: claims.user,
+          lamports: BigInt(claims.sponsoredLamports),
+          stage: "confirmed",
+          sessionId: claims.sessionId,
+          signature,
+        }),
+      );
     }
 
     // Tell the merchant, but only about a confirmed payment, and only the

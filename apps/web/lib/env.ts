@@ -57,6 +57,19 @@ export const serverEnv = {
    * server boots. Needing a restart after every reset is the kind of thing
    * that fails during a demo.
    */
+  /** Wallets allowed to draw during the beta (comma separated). See access.ts. */
+  get betaAllowlist(): string | undefined {
+    return process.env.DRAW_BETA_ALLOWLIST;
+  },
+
+  /**
+   * "true" makes an empty or missing allowlist refuse every draw, so a
+   * misconfigured beta deploy fails closed. Leave unset on the local fork.
+   */
+  get requireAllowlist(): boolean {
+    return process.env.DRAW_REQUIRE_ALLOWLIST === "true";
+  },
+
   get lookupTables(): Address[] {
     const fromFile = readRuntimeLookupTable();
     if (fromFile) return [address(fromFile)];

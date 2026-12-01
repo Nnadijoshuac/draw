@@ -11,3 +11,4 @@ export * from "./quote";
 export * from "./amounts";
 export * from "./buildToken";
 export * from "./confirm";
+export * from "./access";

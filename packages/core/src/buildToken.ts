@@ -31,6 +31,8 @@ export interface BuildClaims {
   merchantOrigin?: string | null;
   /** What the merchant charged, resolved at build time. */
   amountMinor?: number;
+  /** Lamports this transaction sends the user for account rent, if any (S-3). */
+  sponsoredLamports?: string;
   /** Last block height the transaction's blockhash is valid for. */
   lastValidBlockHeight: string;
   /** Hex SHA-256 of the transaction message bytes. */
