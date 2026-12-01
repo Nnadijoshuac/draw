@@ -3,7 +3,9 @@ import Decimal from "decimal.js";
 import {
   DEFAULT_POLICY,
   availableToSpendUsd,
+  availableForDraw,
   checkDrawAllowed,
+  planDraw,
   checkPegAcceptable,
   collateralRequiredUsd,
   healthFactor,
@@ -184,5 +186,63 @@ describe("peg", () => {
     expect(
       checkDrawAllowed({ ...base, pegDriftPercent: d("0.0918") }),
     ).toEqual({ ok: true });
+  });
+});
+
+describe("planDraw — sizing a draw against the whole position (S-5)", () => {
+  const T = d("0.65");
+  const plan = (o: Partial<Parameters<typeof planDraw>[0]>) =>
+    planDraw({
+      drawUsd: d(40),
+      walletCollateralUsd: d(1000),
+      depositedUsd: d(0),
+      debtUsd: d(0),
+      liquidationThreshold: T,
+      ...o,
+    });
+
+  it("first draw locks the 35% slice", () => {
+    const p = plan({});
+    expect(p.ok).toBe(true);
+    if (p.ok) expect(p.collateralUsd.toFixed(2)).toBe("114.29");
+  });
+
+  it("caps availability by the wallet as well as the whole position", () => {
+    // 35% of the wallet is $350; 35% of everything ($1,500) less $200 owed is $325.
+    expect(availableForDraw(d(1000), d(500), d(200)).toFixed(2)).toBe("325.00");
+    // An empty wallet can't fund any new collateral.
+    expect(availableForDraw(d(0), d(5000), d(0)).toString()).toBe("0");
+  });
+
+  it("refuses when the existing position is below the amber line", () => {
+    // 560 × 0.65 / 340 = 1.07
+    expect(plan({ depositedUsd: d(560), debtUsd: d(340) })).toMatchObject({ ok: false, reason: "unhealthy" });
+  });
+
+  it("refuses more than is available", () => {
+    expect(plan({ drawUsd: d("350.01") })).toMatchObject({ ok: false, reason: "exceeds-available" });
+  });
+
+  it("never leaves the whole position above the cap", () => {
+    // Many shapes of existing position; the result must always be ≤ 35% LTV.
+    const cases: Array<[number, number, number]> = [
+      [0, 0, 40], [1000, 300, 100], [1000, 380, 20], [400, 100, 200], [2000, 100, 5],
+    ];
+    for (const [dep, debt, draw] of cases) {
+      const p = plan({ depositedUsd: d(dep), debtUsd: d(debt), drawUsd: d(draw) });
+      expect(p.ok).toBe(true);
+      if (p.ok) {
+        const ltv = d(debt).add(draw).div(d(dep).add(p.collateralUsd));
+        // Topping up to exactly 35% can land 1e-20 over in 20-digit decimals.
+        // On chain the collateral is then rounded UP to whole base units.
+        expect(ltv.lte("0.350000001")).toBe(true);
+        expect(p.projectedHealth.gte(DEFAULT_POLICY.dangerHealthFactor)).toBe(true);
+      }
+    }
+  });
+
+  it("checks the peg and the minimum first", () => {
+    expect(plan({ pegDriftPercent: d(5) })).toMatchObject({ ok: false, reason: "depegged" });
+    expect(plan({ drawUsd: d("0.5") })).toMatchObject({ ok: false, reason: "below-minimum" });
   });
 });

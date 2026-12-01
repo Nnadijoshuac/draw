@@ -162,8 +162,106 @@ export function checkPegAcceptable(
 }
 
 /**
+ * What a user can draw right now, given everything they hold and owe.
+ *
+ * A draw locks fresh collateral from the wallet, so two limits apply: the new
+ * slice must be within the cap of what the wallet holds, and the whole
+ * position (deposited + wallet) must stay within the cap after the new debt.
+ * This is the number the portfolio shows and the number a quote honours.
+ */
+export function availableForDraw(
+  walletCollateralUsd: Decimal,
+  depositedUsd: Decimal,
+  debtUsd: Decimal,
+  policy: RiskPolicy = DEFAULT_POLICY,
+): Decimal {
+  const fromWallet = walletCollateralUsd.mul(policy.maxLtv);
+  const fromPosition = walletCollateralUsd.add(depositedUsd).mul(policy.maxLtv).sub(debtUsd);
+  return Decimal.max(Decimal.min(fromWallet, fromPosition), 0);
+}
+
+export type DrawPlan =
+  | {
+      ok: true;
+      /** Collateral value to lock now, from the wallet. */
+      collateralUsd: Decimal;
+      /** Health of the whole position once the draw settles. */
+      projectedHealth: Decimal;
+    }
+  | {
+      ok: false;
+      reason: "below-minimum" | "exceeds-available" | "unhealthy" | "depegged";
+      availableUsd: Decimal;
+    };
+
+/**
+ * Size a draw against the user's whole Kamino position, not just the new slice.
+ *
+ * Kamino liquidates the obligation as a whole, so the numbers that matter are
+ * total deposits against total debt. The rule:
+ *   1. A position already below the amber line gets no new draws. The user
+ *      should add collateral or repay first.
+ *   2. Lock at least the slice (draw ÷ cap), and if the position has drifted
+ *      above the cap since earlier draws, lock enough to bring the whole thing
+ *      back to the cap.
+ * The result never leaves the position above `maxLtv`.
+ */
+export function planDraw(params: {
+  drawUsd: Decimal;
+  walletCollateralUsd: Decimal;
+  depositedUsd: Decimal;
+  debtUsd: Decimal;
+  liquidationThreshold: Decimal;
+  pegDriftPercent?: Decimal | null;
+  policy?: RiskPolicy;
+}): DrawPlan {
+  const {
+    drawUsd,
+    walletCollateralUsd,
+    depositedUsd,
+    debtUsd,
+    liquidationThreshold,
+    pegDriftPercent = null,
+    policy = DEFAULT_POLICY,
+  } = params;
+
+  const availableUsd = availableForDraw(walletCollateralUsd, depositedUsd, debtUsd, policy);
+  const reject = (reason: Exclude<DrawPlan, { ok: true }>["reason"]): DrawPlan => ({
+    ok: false,
+    reason,
+    availableUsd,
+  });
+
+  if (!checkPegAcceptable(pegDriftPercent, policy)) return reject("depegged");
+  if (drawUsd.lt(policy.minDrawUsd)) return reject("below-minimum");
+
+  const current = healthFactor(depositedUsd, debtUsd, liquidationThreshold);
+  if (current !== null && current.lt(policy.warnHealthFactor)) return reject("unhealthy");
+
+  if (drawUsd.gt(availableUsd)) return reject("exceeds-available");
+
+  const slice = collateralRequiredUsd(drawUsd, policy);
+  const topUp = collateralRequiredUsd(debtUsd.add(drawUsd), policy).sub(depositedUsd);
+  const collateralUsd = Decimal.max(slice, topUp);
+
+  const projectedHealth = healthFactor(
+    depositedUsd.add(collateralUsd),
+    debtUsd.add(drawUsd),
+    liquidationThreshold,
+  ) as Decimal; // debt + draw > 0 here, so never null
+
+  // Belt and braces: by construction this is ≥ threshold ÷ cap.
+  if (projectedHealth.lt(policy.dangerHealthFactor)) return reject("unhealthy");
+
+  return { ok: true, collateralUsd, projectedHealth };
+}
+
+/**
  * Gate a draw before we build anything. Every one of these must be checked
  * server side — the client's idea of what is affordable is a suggestion.
+ *
+ * Kept for the slice-only checks its tests describe; quotes use planDraw,
+ * which accounts for the whole position.
  */
 export function checkDrawAllowed(params: {
   drawUsd: Decimal;

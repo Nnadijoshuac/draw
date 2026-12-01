@@ -6,11 +6,10 @@ import { getObligationSummary, loadMarket, summariseReserve } from "./kamino";
 import { baseUnitsForUsd, getAssetPrice, valueInUsd } from "./prices";
 import {
   DEFAULT_POLICY,
-  availableToSpendUsd,
-  checkDrawAllowed,
-  collateralRequiredUsd,
+  availableForDraw,
   healthFactor,
   liquidationPriceUsd,
+  planDraw,
   riskBand,
   type RiskPolicy,
 } from "./policy";
@@ -75,7 +74,8 @@ export async function getPortfolio(params: PortfolioParams): Promise<Portfolio> 
   const debtPrice = getAssetPrice(market, debtMint);
   const cashUsd = valueInUsd(await getTokenBalance(rpc, debtMint, owner), debtPrice);
 
-  const available = availableToSpendUsd(valueUsd, debtUsd, policy);
+  // The same rule a quote enforces, so the headline number is one we honour.
+  const available = availableForDraw(walletValueUsd, obligation.depositedUsd, debtUsd, policy);
   const reserve = await summariseReserve(rpc, market, collateralMint);
   // No reserve means no protocol threshold to measure against. Guessing one
   // (this used to fall back to 0.70, above Kamino's real 0.65) overstates how
@@ -163,7 +163,13 @@ export async function buildQuote(params: QuoteParams): Promise<QuoteResult> {
 
   const held = await getTokenBalance(rpc, collateralMint, owner);
   const heldValueUsd = valueInUsd(held, collateralPrice);
-  const existingDebtUsd = new Decimal(0);
+
+  // What is already deposited and owed. Kamino liquidates the whole obligation,
+  // so every number below is about the whole position, not just this draw.
+  // (This used to be a hardcoded zero: safety checklist S-5.)
+  const obligation = await getObligationSummary(rpc, owner, debtMint);
+  const existingDebtUsd = obligation.borrowedUsd;
+  const depositedUsd = obligation.depositedUsd;
 
   // Is the collateral still worth what the lending market thinks it is?
   // Unreadable is not the same as healthy, so it stays null rather than zero.
@@ -174,41 +180,43 @@ export async function buildQuote(params: QuoteParams): Promise<QuoteResult> {
     console.warn("[draw:peg] could not read the redemption rate", error);
   }
 
-  const decision = checkDrawAllowed({
+  const decision = planDraw({
     drawUsd: amountUsd,
-    collateralValueUsd: heldValueUsd,
-    existingDebtUsd,
+    walletCollateralUsd: heldValueUsd,
+    depositedUsd,
+    debtUsd: existingDebtUsd,
     liquidationThreshold: reserve.liquidationThreshold,
     pegDriftPercent: peg?.driftPercent ?? null,
     policy,
   });
 
   if (!decision.ok) {
-    throw new DrawNotAllowedError(
-      decision.reason,
-      availableToSpendUsd(heldValueUsd, existingDebtUsd, policy),
-    );
+    throw new DrawNotAllowedError(decision.reason, decision.availableUsd);
   }
 
-  // Lock only what this draw needs rather than the user's whole position, so a
-  // small payment does not put an entire portfolio behind a liquidation line.
-  const requiredUsd = collateralRequiredUsd(amountUsd, policy);
-  const collateralBaseUnits = baseUnitsForUsd(requiredUsd, collateralPrice);
+  // Lock only what this draw needs (or, if the position has drifted above the
+  // cap, enough to bring it back), never the user's whole wallet, so a small
+  // payment does not put an entire portfolio behind a liquidation line.
+  const collateralBaseUnits = baseUnitsForUsd(decision.collateralUsd, collateralPrice);
   const collateralValueUsd = valueInUsd(collateralBaseUnits, collateralPrice);
 
   const borrowBaseUnits = baseUnitsForUsd(amountUsd, debtPrice);
 
+  // Whole position after the draw. Deposited collateral is converted back to
+  // tokens at today's price; Draw's obligations hold this one collateral asset.
   const projectedDebt = existingDebtUsd.add(amountUsd);
   const projectedHealth = healthFactor(
-    collateralValueUsd,
+    depositedUsd.add(collateralValueUsd),
     projectedDebt,
     reserve.liquidationThreshold,
   );
+  const scale = new Decimal(10).pow(collateralPrice.decimals);
+  const totalCollateralTokens = depositedUsd
+    .div(collateralPrice.priceUsd)
+    .add(new Decimal(collateralBaseUnits.toString()).div(scale));
   const liquidationPrice = liquidationPriceUsd(
     projectedDebt,
-    new Decimal(collateralBaseUnits.toString()).div(
-      new Decimal(10).pow(collateralPrice.decimals),
-    ),
+    totalCollateralTokens,
     reserve.liquidationThreshold,
   );
 

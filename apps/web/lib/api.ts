@@ -51,7 +51,7 @@ export function handleApiError(error: unknown): NextResponse<ApiError> {
         return jsonError(
           400,
           "unhealthy",
-          "That would put your position too close to liquidation.",
+          "Your position is too close to liquidation for a new draw. Repay some of what you owe or add shares first.",
         );
       case "depegged":
         return jsonError(

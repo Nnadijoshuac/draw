@@ -121,18 +121,60 @@ describe("buildQuote — user who already owes (safety checklist S-5)", () => {
     };
   });
 
-  // KNOWN BUG, left failing on purpose. buildQuote hardcodes existingDebtUsd = 0
-  // and never reads the obligation, so it approves this draw and shows a
-  // healthy-looking slice. Kamino's health after it would be
-  // (560 + 57.14) × 0.65 / 360 ≈ 1.11, in Draw's danger band.
-  // When S-5 is fixed, `it.fails` will start failing: change it to `it`.
-  it.fails("refuses a new draw when the existing position is already in danger", async () => {
+  // Regression for S-5: buildQuote used to hardcode existingDebtUsd = 0 and
+  // approve this, showing the slice's 1.86 health.
+  it("refuses a new draw when the existing position is already below the amber line", async () => {
     await expect(quote("20")).rejects.toMatchObject({ reason: "unhealthy" });
   });
+});
 
-  it.fails("quotes the health of the whole position, not just the new slice", async () => {
-    const { quote: q } = await quote("20");
-    expect(Number(q.after.healthFactor)).toBeLessThan(1.25);
+describe("buildQuote — healthy existing position (S-5)", () => {
+  it("quotes the health and liquidation price of the whole position", async () => {
+    // $1,000 deposited, $300 owed (30% LTV, health 2.17), $1,000 more in the wallet.
+    state.walletNvdaxBaseUnits = nvdax(10);
+    state.obligation = {
+      depositedUsd: new Decimal(1000),
+      borrowedUsd: new Decimal(300),
+      borrowedBaseUnits: 300_000_000n,
+    };
+
+    const { quote: q, collateralBaseUnits } = await quote("100");
+
+    // Position is under 35%, so only the slice is locked: $100 / 0.35.
+    expect(collateralBaseUnits).toBe(285_714_286n);
+    // (1,000 + 285.71) × 0.65 / 400 = 2.089. The slice alone would say 1.86.
+    expect(q.after.healthFactor).toBe("2.09");
+    // 400 / ((10 + 2.85714286) × 0.65) = $47.86. The slice alone would say $53.85.
+    expect(q.after.liquidationPriceUsd).toBe("47.86");
+  });
+
+  it("tops the whole position back up to 35% when it has drifted above it", async () => {
+    // $1,000 deposited, $380 owed: 38% LTV, health 1.71 (above amber, so allowed).
+    state.walletNvdaxBaseUnits = nvdax(10);
+    state.obligation = {
+      depositedUsd: new Decimal(1000),
+      borrowedUsd: new Decimal(380),
+      borrowedBaseUnits: 380_000_000n,
+    };
+
+    const { quote: q, collateralBaseUnits } = await quote("20");
+
+    // Needs (380 + 20) / 0.35 = $1,142.86 deposited in total → lock $142.86,
+    // more than the $57.14 slice.
+    expect(collateralBaseUnits).toBe(142_857_143n);
+    // Whole position ends at exactly 35%: 0.65 / 0.35 = 1.857.
+    expect(q.after.healthFactor).toBe("1.86");
+  });
+
+  it("refuses when the wallet can't cover the collateral needed", async () => {
+    // Everything is already deposited; nothing left to lock.
+    state.walletNvdaxBaseUnits = 0n;
+    state.obligation = {
+      depositedUsd: new Decimal(1000),
+      borrowedUsd: new Decimal(100),
+      borrowedBaseUnits: 100_000_000n,
+    };
+    await expect(quote("10")).rejects.toMatchObject({ reason: "exceeds-available" });
   });
 });
 
@@ -152,7 +194,8 @@ describe("getPortfolio", () => {
     expect(p.healthFactor).toBe("1.86");
     expect(p.riskBand).toBe("safe");
     expect(p.debtUsd).toBe("70.00");
-    // Available is still measured on everything held: 35% of $1,200, less $70.
+    // The same number the quote will honour: min(35% of the wallet $350,
+    // 35% of everything $420 less $70 owed = $350).
     expect(p.availableToSpendUsd).toBe("350.00");
   });
 
