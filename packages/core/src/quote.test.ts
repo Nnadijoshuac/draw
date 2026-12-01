@@ -1,0 +1,176 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import Decimal from "decimal.js";
+import type { Address } from "@solana/kit";
+
+/**
+ * buildQuote and getPortfolio with the chain mocked out: the Kamino market,
+ * balances and the peg feed are replaced, the policy and price maths are real.
+ *
+ * Scenario numbers: NVDAx at $100, Kamino liquidation threshold 65%, Draw cap 35%.
+ */
+
+const NVDAX = "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh" as Address;
+const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" as Address;
+const OWNER = "4D939xuRkkNst6KGTArf1bQWfvvQL2Ec5hrJGTxrbLPc" as Address;
+
+const state = {
+  walletNvdaxBaseUnits: 0n,
+  walletUsdcBaseUnits: 0n,
+  obligation: { depositedUsd: new Decimal(0), borrowedUsd: new Decimal(0), borrowedBaseUnits: 0n },
+};
+
+vi.mock("./kamino", () => ({
+  loadMarket: vi.fn(async () => ({ market: {}, marketAddress: "market" })),
+  summariseReserve: vi.fn(async () => ({
+    address: "reserve",
+    mint: NVDAX,
+    symbol: "NVDAx",
+    decimals: 8,
+    maxLtv: new Decimal("0.55"),
+    liquidationThreshold: new Decimal("0.65"),
+    borrowApr: new Decimal("0.08"),
+    borrowable: true,
+  })),
+  getObligationSummary: vi.fn(async () => state.obligation),
+}));
+
+vi.mock("./prices", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./prices")>();
+  return {
+    ...real,
+    getAssetPrice: vi.fn((_market: unknown, mint: Address) =>
+      mint === NVDAX
+        ? { mint, symbol: "NVDAx", decimals: 8, priceUsd: new Decimal(100) }
+        : { mint, symbol: "USDC", decimals: 6, priceUsd: new Decimal(1) },
+    ),
+  };
+});
+
+vi.mock("./tokens", () => ({
+  getTokenBalance: vi.fn(async (_rpc: unknown, mint: Address) =>
+    mint === NVDAX ? state.walletNvdaxBaseUnits : state.walletUsdcBaseUnits,
+  ),
+}));
+
+vi.mock("./pyth", () => ({
+  getPegStatus: vi.fn(async () => ({
+    rate: new Decimal(1),
+    driftPercent: new Decimal(0),
+    ageSeconds: 5,
+  })),
+}));
+
+const { buildQuote, getPortfolio, DrawNotAllowedError } = await import("./quote");
+
+const rpc = {} as Parameters<typeof buildQuote>[0]["rpc"];
+const nvdax = (shares: number) => BigInt(shares) * 100_000_000n;
+
+beforeEach(() => {
+  state.walletNvdaxBaseUnits = 0n;
+  state.walletUsdcBaseUnits = 0n;
+  state.obligation = { depositedUsd: new Decimal(0), borrowedUsd: new Decimal(0), borrowedBaseUnits: 0n };
+});
+
+const quote = (amountUsd: string) =>
+  buildQuote({
+    rpc,
+    sessionId: "s1",
+    owner: OWNER,
+    collateralMint: NVDAX,
+    debtMint: USDC,
+    amountUsd: new Decimal(amountUsd),
+  });
+
+describe("buildQuote — first draw", () => {
+  it("locks collateral at the 35% cap and borrows the exact amount", async () => {
+    state.walletNvdaxBaseUnits = nvdax(10); // $1,000
+
+    const { quote: q, collateralBaseUnits, borrowBaseUnits } = await quote("40");
+
+    // $40 / 0.35 = $114.2857… of NVDAx at $100, rounded up.
+    expect(collateralBaseUnits).toBe(114_285_715n);
+    expect(borrowBaseUnits).toBe(40_000_000n);
+    // health = 114.29 × 0.65 / 40
+    expect(q.after.healthFactor).toBe("1.86");
+    // liquidation when 1.14285715 NVDAx × 0.65 × P = 40 → P = $53.85
+    expect(q.after.liquidationPriceUsd).toBe("53.85");
+  });
+
+  it("refuses more than 35% of what the wallet holds", async () => {
+    state.walletNvdaxBaseUnits = nvdax(1); // $100 → $35 available
+    await expect(quote("35.01")).rejects.toBeInstanceOf(DrawNotAllowedError);
+    await expect(quote("35")).resolves.toBeDefined();
+  });
+
+  it("refuses draws under the $1 minimum", async () => {
+    state.walletNvdaxBaseUnits = nvdax(10);
+    await expect(quote("0.99")).rejects.toMatchObject({ reason: "below-minimum" });
+  });
+});
+
+describe("buildQuote — user who already owes (safety checklist S-5)", () => {
+  // Earlier draws: $1,000 deposited, $340 borrowed. NVDAx then fell 44%, so
+  // the deposit is worth $560 and Kamino sees health 560 × 0.65 / 340 = 1.07.
+  // That is below Draw's 1.25 danger line. The wallet still holds $1,000.
+  beforeEach(() => {
+    state.walletNvdaxBaseUnits = nvdax(10);
+    state.obligation = {
+      depositedUsd: new Decimal(560),
+      borrowedUsd: new Decimal(340),
+      borrowedBaseUnits: 340_000_000n,
+    };
+  });
+
+  // KNOWN BUG, left failing on purpose. buildQuote hardcodes existingDebtUsd = 0
+  // and never reads the obligation, so it approves this draw and shows a
+  // healthy-looking slice. Kamino's health after it would be
+  // (560 + 57.14) × 0.65 / 360 ≈ 1.11, in Draw's danger band.
+  // When S-5 is fixed, `it.fails` will start failing: change it to `it`.
+  it.fails("refuses a new draw when the existing position is already in danger", async () => {
+    await expect(quote("20")).rejects.toMatchObject({ reason: "unhealthy" });
+  });
+
+  it.fails("quotes the health of the whole position, not just the new slice", async () => {
+    const { quote: q } = await quote("20");
+    expect(Number(q.after.healthFactor)).toBeLessThan(1.25);
+  });
+});
+
+describe("getPortfolio", () => {
+  it("measures health on deposited collateral only, not wallet shares", async () => {
+    // $1,000 in the wallet, $200 deposited, $70 owed.
+    state.walletNvdaxBaseUnits = nvdax(10);
+    state.obligation = {
+      depositedUsd: new Decimal(200),
+      borrowedUsd: new Decimal(70),
+      borrowedBaseUnits: 70_000_000n,
+    };
+
+    const p = await getPortfolio({ rpc, owner: OWNER, collateralMint: NVDAX, debtMint: USDC });
+
+    // 200 × 0.65 / 70 = 1.857. It used to count the wallet too: 1,200 × 0.65 / 70 = 11.14.
+    expect(p.healthFactor).toBe("1.86");
+    expect(p.riskBand).toBe("safe");
+    expect(p.debtUsd).toBe("70.00");
+    // Available is still measured on everything held: 35% of $1,200, less $70.
+    expect(p.availableToSpendUsd).toBe("350.00");
+  });
+
+  it("has no health factor when nothing is owed", async () => {
+    state.walletNvdaxBaseUnits = nvdax(1);
+    const p = await getPortfolio({ rpc, owner: OWNER, collateralMint: NVDAX, debtMint: USDC });
+    expect(p.healthFactor).toBeNull();
+    expect(p.riskBand).toBe("none");
+  });
+
+  it("reports how much cash is missing to repay in full", async () => {
+    state.walletUsdcBaseUnits = 25_000_000n;
+    state.obligation = {
+      depositedUsd: new Decimal(200),
+      borrowedUsd: new Decimal(70),
+      borrowedBaseUnits: 70_000_000n,
+    };
+    const p = await getPortfolio({ rpc, owner: OWNER, collateralMint: NVDAX, debtMint: USDC });
+    expect(p.repayShortfallUsd).toBe("45.00");
+  });
+});

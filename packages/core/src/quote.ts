@@ -77,9 +77,18 @@ export async function getPortfolio(params: PortfolioParams): Promise<Portfolio> 
 
   const available = availableToSpendUsd(valueUsd, debtUsd, policy);
   const reserve = await summariseReserve(rpc, market, collateralMint);
-  const threshold = reserve?.liquidationThreshold ?? new Decimal("0.7");
+  // No reserve means no protocol threshold to measure against. Guessing one
+  // (this used to fall back to 0.70, above Kamino's real 0.65) overstates how
+  // safe the position is.
+  if (!reserve) {
+    throw new Error(`No Kamino reserve for ${collateralMint}`);
+  }
+  const threshold = reserve.liquidationThreshold;
 
-  const health = healthFactor(valueUsd, debtUsd, threshold);
+  // Health is what Kamino liquidates on: collateral actually deposited against
+  // the debt. Shares still sitting in the wallet do not protect the loan, so
+  // counting them (as this used to) overstated health.
+  const health = healthFactor(obligation.depositedUsd, debtUsd, threshold);
 
   return {
     owner,

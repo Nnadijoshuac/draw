@@ -262,6 +262,9 @@ export async function buildRepayInstructions(params: {
     ],
     labels: [
       ...action.setupIxsLabels,
+      // Kept in step with the instructions above, or every label after the
+      // setup group names the wrong instruction in a failed simulation.
+      ...action.inBetweenIxs.map((_, i) => `inBetween[${i}]`),
       ...action.lendingIxsLabels,
       ...action.postLendingIxsLabels,
       ...action.cleanupIxsLabels,
