@@ -11,13 +11,14 @@ packages/*/dist/
 out/
 *.tsbuildinfo
 
-# env
+# env — every .env file except the example
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # keys — never commit these
 *.keypair.json
+fee-payer*.json
 keys/
 
 # logs
