@@ -23,7 +23,7 @@ import { getBase64Encoder, getTransactionDecoder } from "@solana/kit";
 export const BUILD_TOKEN_TTL_SECONDS = 120;
 
 export interface BuildClaims {
-  kind: "draw" | "repay" | "send";
+  kind: "draw" | "repay" | "send" | "withdraw";
   /** The wallet that must sign. */
   user: string;
   sessionId?: string;

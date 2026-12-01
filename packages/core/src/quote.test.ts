@@ -215,5 +215,7 @@ describe("getPortfolio", () => {
     };
     const p = await getPortfolio({ rpc, owner: OWNER, collateralMint: NVDAX, debtMint: USDC });
     expect(p.repayShortfallUsd).toBe("45.00");
+    // Shares held as security are reported, so the UI can offer them back (S-8).
+    expect(p.depositedUsd).toBe("200.00");
   });
 });

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import Decimal from "decimal.js";
-import { minorToBaseUnits, planRepayment } from "./amounts";
+import {
+  KAMINO_MAX_AMOUNT,
+  minorToBaseUnits,
+  planRepayment,
+  repayInstructionAmount,
+  tokensForUsdFloor,
+} from "./amounts";
 
 const USDC = 6;
 
@@ -81,5 +87,33 @@ describe("planRepayment — partial repayment", () => {
     expect(() =>
       planRepayment({ amountMinor: 0, owedBaseUnits, owedUsd, decimals: USDC }),
     ).toThrow();
+  });
+});
+
+describe("full repayment uses Kamino's repay-max (S-9)", () => {
+  it("asks Kamino to repay everything owed at execution, not a build-time snapshot", () => {
+    const plan = planRepayment({ owedBaseUnits: 40_012_345n, owedUsd: new Decimal("40.012345"), decimals: 6 });
+    expect(repayInstructionAmount(plan)).toBe(KAMINO_MAX_AMOUNT);
+  });
+
+  it("an over-payment clamped to the debt is also a full repayment", () => {
+    const plan = planRepayment({ amountMinor: 10_000, owedBaseUnits: 40_012_345n, owedUsd: new Decimal("40.012345"), decimals: 6 });
+    expect(repayInstructionAmount(plan)).toBe(KAMINO_MAX_AMOUNT);
+  });
+
+  it("a partial repayment sends the exact amount", () => {
+    const plan = planRepayment({ amountMinor: 1500, owedBaseUnits: 40_012_345n, owedUsd: new Decimal("40.012345"), decimals: 6 });
+    expect(repayInstructionAmount(plan)).toBe("15000000");
+  });
+});
+
+describe("tokensForUsdFloor — sizing a withdrawal", () => {
+  it("rounds down so a withdrawal never exceeds the safe maximum", () => {
+    // $428.57 at $139.72 = 3.06734898... NVDAx (8 decimals)
+    expect(tokensForUsdFloor(new Decimal("428.57"), new Decimal("139.72"), 8)).toBe(306_734_898n);
+  });
+
+  it("refuses a zero price", () => {
+    expect(() => tokensForUsdFloor(new Decimal(1), new Decimal(0), 8)).toThrow();
   });
 });

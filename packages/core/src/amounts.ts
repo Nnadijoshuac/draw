@@ -60,3 +60,33 @@ export function planRepayment(params: {
 
   return { amount, full, repaidUsd };
 }
+
+/**
+ * Kamino's "all of it" amount (u64::MAX). Passed to repay it clears whatever
+ * is owed when the transaction executes, interest included; passed to withdraw
+ * it returns every deposited share. Same value as klend-sdk's U64_MAX.
+ */
+export const KAMINO_MAX_AMOUNT = "18446744073709551615";
+
+/**
+ * The amount to put in the repay instruction.
+ *
+ * A full repayment must not use the build-time debt: interest accrues every
+ * slot until the transaction lands, so that figure leaves dust owed, the
+ * position stays open, and the shares can't all come back (safety checklist
+ * S-9). Kamino's max amount repays exactly what is owed at execution.
+ */
+export function repayInstructionAmount(plan: RepayPlan): string {
+  return plan.full ? KAMINO_MAX_AMOUNT : plan.amount.toString();
+}
+
+/**
+ * Token base units worth at most `usd`, rounded down.
+ *
+ * The opposite rounding to collateral sizing: a withdrawal must never take out
+ * more than the safe maximum it was sized against.
+ */
+export function tokensForUsdFloor(usd: Decimal, priceUsd: Decimal, decimals: number): bigint {
+  if (priceUsd.lte(0)) throw new Error("Price must be greater than zero");
+  return BigInt(usd.div(priceUsd).mul(new Decimal(10).pow(decimals)).floor().toFixed(0));
+}

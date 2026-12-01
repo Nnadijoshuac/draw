@@ -398,6 +398,66 @@ export function needsAccountSetup(setupLabels: string[]): boolean {
   );
 }
 
+/**
+ * Take collateral out of the obligation and back to the user's wallet.
+ *
+ * Without this, Draw could lend against shares but never return them: a user
+ * who repaid in full still had every share locked in Kamino (S-8).
+ *
+ * `amount` is in collateral base units, or KAMINO_MAX_AMOUNT for every share.
+ * Kamino checks its own limits on chain; Draw's tighter cap is applied before
+ * this is called (planWithdrawal).
+ */
+export async function buildWithdrawInstructions(params: {
+  rpc: SolanaRpc;
+  owner: Address;
+  collateralMint: Address;
+  amount: string;
+  marketAddress?: Address;
+}): Promise<InstructionGroup> {
+  const { rpc, owner, collateralMint, amount } = params;
+
+  const { market } = await loadMarket(rpc, {
+    marketAddress: params.marketAddress,
+    refresh: true,
+  });
+
+  const reserve = findReserveByMint(market, collateralMint);
+  if (!reserve) {
+    throw new Error(`No Kamino reserve for collateral mint ${collateralMint}`);
+  }
+
+  const action = await KaminoAction.buildWithdrawTxns({
+    kaminoMarket: market,
+    amount,
+    reserveAddress: reserve.address,
+    owner: createNoopSigner(owner),
+    obligation: new VanillaObligation(KAMINO_PROGRAM_ID),
+    useV2Ixs: true,
+    scopeRefreshConfig: undefined,
+    currentLedgerInstant: await getCurrentLedgerInstant(rpc),
+    includeAtaIxs: true,
+    requestElevationGroup: false,
+  });
+
+  return {
+    instructions: [
+      ...action.setupIxs,
+      ...action.inBetweenIxs,
+      ...action.lendingIxs,
+      ...action.postLendingIxs,
+      ...action.cleanupIxs,
+    ],
+    labels: [
+      ...action.setupIxsLabels,
+      ...action.inBetweenIxs.map((_, i) => `inBetween[${i}]`),
+      ...action.lendingIxsLabels,
+      ...action.postLendingIxsLabels,
+      ...action.cleanupIxsLabels,
+    ],
+  };
+}
+
 /** Drop the cached market. Used by scripts that switch clusters mid-run. */
 export function clearMarketCache(): void {
   cachedMarket = null;

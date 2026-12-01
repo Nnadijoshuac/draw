@@ -6,6 +6,7 @@ import {
   getMintInfo,
   getObligationSummary,
   planRepayment,
+  repayInstructionAmount,
 } from "@draw/core";
 import { chain } from "@/lib/chain";
 import { publicEnv, serverEnv } from "@/lib/env";
@@ -28,8 +29,7 @@ const bodySchema = z.object({
  * the request, so a client cannot under-repay its way into keeping the
  * collateral.
  *
- * NOTE: this repays only. Nothing in Draw withdraws the collateral afterwards;
- * see agents/docs/safety-checklist.md (S-8).
+ * This repays only. Shares come back through /api/withdraw.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -62,7 +62,9 @@ export async function POST(request: NextRequest) {
       owedUsd: obligation.borrowedUsd,
       decimals,
     });
-    const amount = plan.amount;
+    // A full repayment asks Kamino for "everything owed at execution", so
+    // interest accrued while the user signs can't leave dust behind (S-9).
+    const amount = repayInstructionAmount(plan);
 
     const feePayer = await getFeePayer();
 

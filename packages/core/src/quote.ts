@@ -115,6 +115,7 @@ export async function getPortfolio(params: PortfolioParams): Promise<Portfolio> 
     cashUsd: cashUsd.toFixed(2),
     costToCloseUsd: debtUsd.toFixed(2),
     repayShortfallUsd: Decimal.max(debtUsd.sub(cashUsd), 0).toFixed(2),
+    depositedUsd: obligation.depositedUsd.toFixed(2),
   };
 }
 

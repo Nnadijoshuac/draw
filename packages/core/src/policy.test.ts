@@ -6,6 +6,7 @@ import {
   availableForDraw,
   checkDrawAllowed,
   planDraw,
+  planWithdrawal,
   checkPegAcceptable,
   collateralRequiredUsd,
   healthFactor,
@@ -244,5 +245,48 @@ describe("planDraw — sizing a draw against the whole position (S-5)", () => {
   it("checks the peg and the minimum first", () => {
     expect(plan({ pegDriftPercent: d(5) })).toMatchObject({ ok: false, reason: "depegged" });
     expect(plan({ drawUsd: d("0.5") })).toMatchObject({ ok: false, reason: "below-minimum" });
+  });
+});
+
+describe("planWithdrawal — getting shares back (S-8)", () => {
+  it("with nothing owed, everything can come back", () => {
+    expect(planWithdrawal({ depositedUsd: d(500), debtUsd: d(0) })).toEqual({ ok: true, all: true, usd: d(500) });
+  });
+
+  it("with debt open, only what keeps the position within the cap", () => {
+    // $1,000 deposited, $200 owed: must keep 200 / 0.35 = $571.43 → $428.57 can leave.
+    const p = planWithdrawal({ depositedUsd: d(1000), debtUsd: d(200) });
+    expect(p.ok).toBe(true);
+    if (p.ok) {
+      expect(p.all).toBe(false);
+      expect(p.usd.toFixed(2)).toBe("428.57");
+    }
+  });
+
+  it("clamps a request to the safe maximum", () => {
+    const p = planWithdrawal({ depositedUsd: d(1000), debtUsd: d(200), requestedUsd: d(900) });
+    expect(p.ok && p.usd.toFixed(2)).toBe("428.57");
+  });
+
+  it("honours a smaller request", () => {
+    const p = planWithdrawal({ depositedUsd: d(1000), debtUsd: d(200), requestedUsd: d(100) });
+    expect(p.ok && p.usd.toFixed(2)).toBe("100.00");
+  });
+
+  it("refuses when the position is already at or above the cap", () => {
+    expect(planWithdrawal({ depositedUsd: d(1000), debtUsd: d(400) })).toMatchObject({ ok: false, reason: "repay-first" });
+  });
+
+  it("refuses when nothing is deposited", () => {
+    expect(planWithdrawal({ depositedUsd: d(0), debtUsd: d(0) })).toMatchObject({ ok: false, reason: "nothing-deposited" });
+  });
+
+  it("never leaves the position above the cap", () => {
+    for (const [dep, debt] of [[1000, 200], [300, 100], [5000, 1], [350, 122]] as Array<[number, number]>) {
+      const p = planWithdrawal({ depositedUsd: d(dep), debtUsd: d(debt) });
+      if (p.ok && !p.all) {
+        expect(d(debt).div(d(dep).sub(p.usd)).lte("0.350000001")).toBe(true);
+      }
+    }
   });
 });

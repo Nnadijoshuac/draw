@@ -31,6 +31,7 @@ import type { SolanaRpc } from "./connection";
 import {
   buildDrawInstructions,
   buildRepayInstructions,
+  buildWithdrawInstructions,
   getUserLookupTable,
   needsAccountSetup,
 } from "./kamino";
@@ -301,8 +302,12 @@ export async function buildRepayTransaction(params: {
   rpc: SolanaRpc;
   user: Address;
   debtMint: Address;
-  /** Base units to repay. */
-  amount: bigint;
+  /**
+   * Base units to repay, or KAMINO_MAX_AMOUNT to clear the whole debt as of
+   * execution (use repayInstructionAmount). A build-time figure for a full
+   * repayment leaves interest dust behind (S-9).
+   */
+  amount: bigint | string;
   feePayer: Address;
   lookupTableAddresses?: Address[];
 }): Promise<BuiltTransaction> {
@@ -463,6 +468,74 @@ export async function buildSendTransaction(params: {
  * wallet, its token accounts, its obligation — differs between the two and
  * drops out, which is what makes the resulting table reusable by everyone.
  */
+/**
+ * Return deposited shares to the user's wallet (S-8).
+ *
+ * Same signing path as repay: the user signs, the fee payer co-signs and pays
+ * the fee, so getting shares back never needs SOL.
+ */
+export async function buildWithdrawTransaction(params: {
+  rpc: SolanaRpc;
+  user: Address;
+  collateralMint: Address;
+  /** Collateral base units, or KAMINO_MAX_AMOUNT for every share. */
+  amount: bigint | string;
+  feePayer: Address;
+  lookupTableAddresses?: Address[];
+}): Promise<BuiltTransaction> {
+  const { rpc, user, collateralMint, amount, feePayer } = params;
+
+  const withdraw = await buildWithdrawInstructions({
+    rpc,
+    owner: user,
+    collateralMint,
+    amount: amount.toString(),
+  });
+
+  const instructions: Instruction[] = [
+    getSetComputeUnitLimitInstruction({ units: DEFAULT_COMPUTE_UNIT_LIMIT }),
+    getSetComputeUnitPriceInstruction({ microLamports: DEFAULT_COMPUTE_UNIT_PRICE }),
+    ...withdraw.instructions,
+  ];
+
+  const lookupTables = await loadLookupTables(
+    rpc,
+    params.lookupTableAddresses ??
+      (await getUserLookupTable(rpc, user).then((lut) => (lut ? [lut] : []))),
+  );
+
+  const { value: latestBlockhash } = await rpc
+    .getLatestBlockhash({ commitment: "confirmed" })
+    .send();
+
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayer(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) =>
+      lookupTables.size > 0
+        ? compressTransactionMessageUsingAddressLookupTables(m, Object.fromEntries(lookupTables))
+        : m,
+  );
+
+  const transaction = compileTransaction(message);
+  const wireTransaction = getBase64EncodedWireTransaction(transaction);
+  const sizeBytes = Buffer.from(wireTransaction, "base64").length;
+
+  if (sizeBytes > MAX_TRANSACTION_BYTES) {
+    throw new TransactionTooLargeError(sizeBytes, withdraw.labels);
+  }
+
+  return {
+    wireTransaction,
+    sizeBytes,
+    blockhash: latestBlockhash.blockhash,
+    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+    labels: ["computeUnitLimit", "computeUnitPrice", ...withdraw.labels],
+  };
+}
+
 export async function collectSharedDrawAccounts(params: {
   rpc: SolanaRpc;
   userA: Address;

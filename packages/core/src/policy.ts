@@ -306,3 +306,44 @@ export function checkDrawAllowed(params: {
 
   return { ok: true };
 }
+
+export type WithdrawalPlan =
+  | {
+      ok: true;
+      /** True when nothing is owed: withdraw every share, exactly. */
+      all: boolean;
+      /** Collateral value to withdraw. */
+      usd: Decimal;
+    }
+  | { ok: false; reason: "nothing-deposited" | "repay-first" };
+
+/**
+ * How much collateral can come back to the wallet (safety checklist S-8).
+ *
+ * With nothing owed, all of it. With debt open, only what keeps the whole
+ * position within Draw's cap. Kamino would allow more, up to its own limit,
+ * but that would put the user closer to liquidation than Draw ever lends at.
+ */
+export function planWithdrawal(params: {
+  depositedUsd: Decimal;
+  debtUsd: Decimal;
+  /** Omit to withdraw as much as is safe. */
+  requestedUsd?: Decimal;
+  policy?: RiskPolicy;
+}): WithdrawalPlan {
+  const { depositedUsd, debtUsd, requestedUsd, policy = DEFAULT_POLICY } = params;
+
+  if (depositedUsd.lte(0)) return { ok: false, reason: "nothing-deposited" };
+
+  if (debtUsd.lte(0)) {
+    const all = !requestedUsd || requestedUsd.gte(depositedUsd);
+    return { ok: true, all, usd: all ? depositedUsd : requestedUsd };
+  }
+
+  const mustKeep = collateralRequiredUsd(debtUsd, policy);
+  const safeMax = depositedUsd.sub(mustKeep);
+  if (safeMax.lte(0)) return { ok: false, reason: "repay-first" };
+
+  const usd = requestedUsd ? Decimal.min(requestedUsd, safeMax) : safeMax;
+  return { ok: true, all: false, usd };
+}

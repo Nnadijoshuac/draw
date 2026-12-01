@@ -31,6 +31,8 @@ export default function PortfolioPage() {
 
   const [repaying, setRepaying] = useState(false);
   const [repayError, setRepayError] = useState<string | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!wallet.address) return;
@@ -103,7 +105,44 @@ export default function PortfolioPage() {
 
   const available = Number(portfolio?.availableToSpendUsd ?? 0);
   const cash = Number(portfolio?.cashUsd ?? 0);
+  // Shares held as security come back here once nothing is owed (S-8).
+  const withdraw = useCallback(async () => {
+    if (!wallet.address) return;
+    setWithdrawing(true);
+    setWithdrawError(null);
+
+    try {
+      const buildRes = await fetch("/api/withdraw", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ owner: wallet.address }),
+      });
+      const built = await buildRes.json();
+      if (!buildRes.ok) throw new Error(built.error ?? "Could not prepare that");
+
+      const signed = await wallet.signTransaction(built.transaction);
+
+      const submitRes = await fetch("/api/tx/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ transaction: signed, buildToken: built.buildToken }),
+      });
+      const submitted = await submitRes.json();
+      if (!submitRes.ok) throw new Error(submitted.error ?? "That didn't go through");
+      if (submitted.status === "timeout") {
+        throw new Error("It was sent but isn't confirmed yet. Refresh in a minute before trying again.");
+      }
+
+      await load();
+    } catch (e) {
+      setWithdrawError(e instanceof Error ? e.message : "That didn't go through");
+    } finally {
+      setWithdrawing(false);
+    }
+  }, [wallet, load]);
+
   const owed = Number(portfolio?.costToCloseUsd ?? 0);
+  const deposited = Number(portfolio?.depositedUsd ?? 0);
   const shortfall = Number(portfolio?.repayShortfallUsd ?? 0);
 
   const requested = Number(amount || 0);
@@ -339,7 +378,7 @@ export default function PortfolioPage() {
             </div>
 
             <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">
-              Clear this and the shares held as security are released.
+              Clear this, then you can take back the shares held as security.
             </p>
 
             {/* The state that would otherwise look broken: money drawn and sent
@@ -369,6 +408,33 @@ export default function PortfolioPage() {
               {repaying
                 ? "Repaying"
                 : `Repay ${formatUsd(portfolio.costToCloseUsd)}`}
+            </button>
+          </div>
+        )}
+
+        {portfolio && owed === 0 && deposited > 0 && (
+          <div className="mt-5 rounded-[var(--radius-card)] bg-[var(--color-surface)] p-4">
+            <div className="flex items-baseline justify-between">
+              <span className="text-[13px] text-[var(--color-muted)]">Shares held as security</span>
+              <span className="tabular text-[15px] font-medium">{formatUsd(portfolio.depositedUsd)}</span>
+            </div>
+            <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">
+              Nothing is owed, so these can come back to your wallet.
+            </p>
+
+            {withdrawError && (
+              <p className="mt-3 text-[13px] text-[var(--color-danger)]" role="alert">
+                {withdrawError}
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void withdraw()}
+              disabled={withdrawing}
+              className="mt-3.5 w-full rounded-[var(--radius-control)] border border-[var(--color-line)] bg-[var(--color-paper)] py-3 text-[14px] font-medium transition-colors hover:border-[var(--color-ink)] disabled:cursor-not-allowed disabled:text-[var(--color-muted)]"
+            >
+              {withdrawing ? "Returning your shares" : "Get my shares back"}
             </button>
           </div>
         )}

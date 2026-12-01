@@ -57,6 +57,11 @@ export interface Portfolio {
   costToCloseUsd: DecimalString;
   /** How much more stablecoin is needed to cover that. Zero when cash covers it. */
   repayShortfallUsd: DecimalString;
+  /**
+   * Value of shares currently held as security in Kamino. Still the user's;
+   * they come back through /api/withdraw once the loan allows it.
+   */
+  depositedUsd: DecimalString;
 }
 
 /** How close the position is to liquidation. */
