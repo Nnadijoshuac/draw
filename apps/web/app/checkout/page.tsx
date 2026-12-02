@@ -178,6 +178,15 @@ function Checkout() {
         }
       }
 
+      // Paid, but the shop wasn't reached: ask the server to try once more.
+      if (submitted.status === "confirmed" && submitted.receipt && !submitted.notified) {
+        void fetch("/api/tx/status", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ receipt: submitted.receipt }),
+        }).catch(() => undefined);
+      }
+
       setSignature(submitted.signature);
       setPhase("paid");
 

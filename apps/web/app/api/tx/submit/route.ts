@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 // The route waits up to 45s for confirmation. Without this, a host with a
 // 10-15s default limit kills it mid-wait and the merchant is never told
 // (review M3). Anything that still times out gets a receipt; see /api/tx/status.
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 const bodySchema = z.object({
   /** Base64 wire transaction, already signed by the user's wallet. */
@@ -171,7 +171,12 @@ export async function POST(request: NextRequest) {
       status: outcome,
       // On timeout: hand the client a receipt. Posting it to /api/tx/status
       // finishes the job (merchant webhook, ledger) once it confirms.
-      receipt: outcome === "timeout" ? receiptFor(signature, claims) : null,
+      // Also when a merchant payment confirmed but the webhook failed, so
+      // /api/tx/status can retry it.
+      receipt:
+        outcome === "timeout" || (claims.kind === "draw" && claims.merchantOrigin && !notified)
+          ? receiptFor(signature, claims)
+          : null,
       computeUnits: simulation.value.unitsConsumed?.toString() ?? null,
       // Whether the shop has been told yet. The payment stands either way.
       notified,
