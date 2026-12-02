@@ -14,6 +14,7 @@ const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" as Address;
 const OWNER = "4D939xuRkkNst6KGTArf1bQWfvvQL2Ec5hrJGTxrbLPc" as Address;
 
 const state = {
+  usdcPrice: new Decimal(1),
   walletNvdaxBaseUnits: 0n,
   walletUsdcBaseUnits: 0n,
   obligation: { depositedUsd: new Decimal(0), borrowedUsd: new Decimal(0), borrowedBaseUnits: 0n },
@@ -41,7 +42,7 @@ vi.mock("./prices", async (importOriginal) => {
     getAssetPrice: vi.fn((_market: unknown, mint: Address) =>
       mint === NVDAX
         ? { mint, symbol: "NVDAx", decimals: 8, priceUsd: new Decimal(100) }
-        : { mint, symbol: "USDC", decimals: 6, priceUsd: new Decimal(1) },
+        : { mint, symbol: "USDC", decimals: 6, priceUsd: state.usdcPrice },
     ),
   };
 });
@@ -66,6 +67,7 @@ const rpc = {} as Parameters<typeof buildQuote>[0]["rpc"];
 const nvdax = (shares: number) => BigInt(shares) * 100_000_000n;
 
 beforeEach(() => {
+  state.usdcPrice = new Decimal(1);
   state.walletNvdaxBaseUnits = 0n;
   state.walletUsdcBaseUnits = 0n;
   state.obligation = { depositedUsd: new Decimal(0), borrowedUsd: new Decimal(0), borrowedBaseUnits: 0n };
@@ -94,6 +96,21 @@ describe("buildQuote — first draw", () => {
     expect(q.after.healthFactor).toBe("1.86");
     // liquidation when 1.14285715 NVDAx × 0.65 × P = 40 → P = $53.85
     expect(q.after.liquidationPriceUsd).toBe("53.85");
+  });
+
+  it("borrows and pays the exact invoice in USDC even when the oracle says USDC is not $1 (review M2)", async () => {
+    state.walletNvdaxBaseUnits = nvdax(10);
+    for (const price of ["1.0005", "0.9990"]) {
+      state.usdcPrice = new Decimal(price);
+      const { borrowBaseUnits } = await quote("40");
+      // The merchant is told $40.00; it must receive exactly 40.000000 USDC.
+      expect(borrowBaseUnits).toBe(40_000_000n);
+    }
+  });
+
+  it("refuses an amount with fractions of a cent", async () => {
+    state.walletNvdaxBaseUnits = nvdax(10);
+    await expect(quote("40.001")).rejects.toThrow();
   });
 
   it("refuses more than 35% of what the wallet holds", async () => {

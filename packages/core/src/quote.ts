@@ -4,6 +4,7 @@ import type { Portfolio, Quote, RiskBand } from "@draw/shared";
 import type { SolanaRpc } from "./connection";
 import { getObligationSummary, loadMarket, summariseReserve } from "./kamino";
 import { baseUnitsForUsd, getAssetPrice, valueInUsd } from "./prices";
+import { minorToBaseUnits } from "./amounts";
 import {
   DEFAULT_POLICY,
   availableForDraw,
@@ -201,7 +202,14 @@ export async function buildQuote(params: QuoteParams): Promise<QuoteResult> {
   const collateralBaseUnits = baseUnitsForUsd(decision.collateralUsd, collateralPrice);
   const collateralValueUsd = valueInUsd(collateralBaseUnits, collateralPrice);
 
-  const borrowBaseUnits = baseUnitsForUsd(amountUsd, debtPrice);
+  // Borrow, and pay, exactly the invoice in stablecoin units. The oracle's
+  // USDC price is for risk maths only: at 1.0005 a $40.00 checkout would
+  // otherwise send 39.98 USDC while the merchant is told $40.00 (review M2).
+  const amountCents = amountUsd.mul(100);
+  if (!amountCents.isInteger()) {
+    throw new Error("Amounts must be whole cents");
+  }
+  const borrowBaseUnits = minorToBaseUnits(amountCents.toNumber(), debtPrice.decimals);
 
   // Whole position after the draw. Deposited collateral is converted back to
   // tokens at today's price; Draw's obligations hold this one collateral asset.
