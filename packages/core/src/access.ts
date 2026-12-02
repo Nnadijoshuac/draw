@@ -16,6 +16,17 @@ export function parseAllowlist(raw: string | undefined): Set<string> {
   return new Set(raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean));
 }
 
+/**
+ * Whether drawing needs the allowlist. Fails closed: in production it is always
+ * required, whatever the flag says, so a deploy that forgot to set it cannot
+ * hand rent top-ups to every fresh wallet (independent review, M4). Only a
+ * local fork in development may run open.
+ */
+export function allowlistRequired({ flag, nodeEnv }: { flag: string | undefined; nodeEnv: string | undefined }): boolean {
+  if (nodeEnv === "production") return true;
+  return flag === "true";
+}
+
 export function canDraw(
   wallet: string,
   allowlist: Set<string>,

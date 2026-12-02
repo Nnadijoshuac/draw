@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { address, type Address } from "@solana/kit";
-import { SURFNET_RPC_URL, USDC_MINT } from "@draw/core";
+import { SURFNET_RPC_URL, USDC_MINT, allowlistRequired } from "@draw/core";
 
 /**
  * Environment access, in one place, so a missing variable fails loudly at the
@@ -63,11 +63,12 @@ export const serverEnv = {
   },
 
   /**
-   * "true" makes an empty or missing allowlist refuse every draw, so a
-   * misconfigured beta deploy fails closed. Leave unset on the local fork.
+   * Whether an empty or missing allowlist refuses every draw. Always true in
+   * production, whatever DRAW_REQUIRE_ALLOWLIST says, so a misconfigured
+   * deploy fails closed. Only the local fork in development may run open.
    */
   get requireAllowlist(): boolean {
-    return process.env.DRAW_REQUIRE_ALLOWLIST === "true";
+    return allowlistRequired({ flag: process.env.DRAW_REQUIRE_ALLOWLIST, nodeEnv: process.env.NODE_ENV });
   },
 
   get lookupTables(): Address[] {

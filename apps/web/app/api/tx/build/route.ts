@@ -4,6 +4,7 @@ import Decimal from "decimal.js";
 import { z } from "zod";
 import {
   SETUP_RENT_LAMPORTS,
+  TOKEN_ACCOUNT_RENT_LAMPORTS,
   buildDrawTransaction,
   buildQuote,
   canDraw,
@@ -133,7 +134,11 @@ export async function POST(request: NextRequest) {
     // Binds this exact transaction, and the merchant and amount resolved here,
     // so submit co-signs nothing else and notifies no one else (S-1, S-2).
     // First draws carry a rent top-up from the fee payer. Record every one (S-3).
-    const sponsored = built.labels.includes("sponsorRent") ? SETUP_RENT_LAMPORTS : 0n;
+    // The payee's USDC account, when the fee payer creates it, is a sponsorship
+    // too (review M4): count it, so the ledger adds up to what Draw spent.
+    const sponsored =
+      (built.labels.includes("sponsorRent") ? SETUP_RENT_LAMPORTS : 0n) +
+      (built.labels.includes("createDestinationTokenAccount") ? TOKEN_ACCOUNT_RENT_LAMPORTS : 0n);
     if (sponsored > 0n) {
       console.info(sponsorshipRecord({ wallet: user, lamports: sponsored, stage: "built", sessionId }));
     }

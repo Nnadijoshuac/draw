@@ -44,3 +44,8 @@ coverage/
 
 # runtime state written by pnpm reset
 .draw/
+
+# Common Solana keypair file names (review minor 6)
+*-keypair.json
+*keypair*.json
+id.json

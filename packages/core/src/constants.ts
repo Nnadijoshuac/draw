@@ -66,3 +66,9 @@ export const TRANSACTION_SIZE_WARNING_BYTES = 1100;
 /** Rent Draw fronts for a user's Kamino accounts on first draw. */
 export const SETUP_RENT_LAMPORTS = 50_000_000n;
 
+/**
+ * Rent for one SPL token account (165 bytes), paid by the fee payer when a
+ * payee has no USDC account yet. Recorded in the sponsorship ledger (review M4).
+ */
+export const TOKEN_ACCOUNT_RENT_LAMPORTS = 2_039_280n;
+
