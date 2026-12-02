@@ -318,11 +318,21 @@ export type WithdrawalPlan =
   | { ok: false; reason: "nothing-deposited" | "repay-first" };
 
 /**
+ * Where a partial withdrawal leaves the position: 30%, five points under the
+ * 35% cap. Sizing it to exactly 35% meant any price tick, or a second
+ * withdrawal built from the same snapshot, put the user over Draw's cap
+ * (independent review, 2026-12-02, M1). Submit also re-checks with
+ * withdrawalStillSafe against the live position.
+ */
+export const WITHDRAW_TARGET_LTV = new Decimal("0.30");
+
+/**
  * How much collateral can come back to the wallet (safety checklist S-8).
  *
- * With nothing owed, all of it. With debt open, only what keeps the whole
- * position within Draw's cap. Kamino would allow more, up to its own limit,
- * but that would put the user closer to liquidation than Draw ever lends at.
+ * With nothing owed, all of it. With debt open, only what leaves the whole
+ * position at WITHDRAW_TARGET_LTV. Kamino would allow more, up to its own
+ * limit, but that would put the user closer to liquidation than Draw ever
+ * lends at.
  */
 export function planWithdrawal(params: {
   depositedUsd: Decimal;
@@ -340,10 +350,30 @@ export function planWithdrawal(params: {
     return { ok: true, all, usd: all ? depositedUsd : requestedUsd };
   }
 
-  const mustKeep = collateralRequiredUsd(debtUsd, policy);
+  const target = Decimal.min(WITHDRAW_TARGET_LTV, policy.maxLtv);
+  const mustKeep = debtUsd.div(target);
   const safeMax = depositedUsd.sub(mustKeep);
   if (safeMax.lte(0)) return { ok: false, reason: "repay-first" };
 
   const usd = requestedUsd ? Decimal.min(requestedUsd, safeMax) : safeMax;
   return { ok: true, all: false, usd };
+}
+
+/**
+ * Re-check a withdrawal against the position as it is now, just before the fee
+ * payer co-signs it. The build-time plan used a snapshot; another withdrawal
+ * or a draw may have landed since. Refuse if this one would leave the loan
+ * above Draw's cap.
+ */
+export function withdrawalStillSafe(params: {
+  depositedUsd: Decimal;
+  debtUsd: Decimal;
+  withdrawUsd: Decimal;
+  policy?: RiskPolicy;
+}): boolean {
+  const { depositedUsd, debtUsd, withdrawUsd, policy = DEFAULT_POLICY } = params;
+  if (debtUsd.lte(0)) return true;
+  const left = depositedUsd.sub(withdrawUsd);
+  if (left.lte(0)) return false;
+  return debtUsd.div(left).lte(policy.maxLtv);
 }

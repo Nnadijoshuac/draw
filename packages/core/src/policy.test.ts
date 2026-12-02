@@ -7,6 +7,7 @@ import {
   checkDrawAllowed,
   planDraw,
   planWithdrawal,
+  withdrawalStillSafe,
   checkPegAcceptable,
   collateralRequiredUsd,
   healthFactor,
@@ -253,19 +254,20 @@ describe("planWithdrawal — getting shares back (S-8)", () => {
     expect(planWithdrawal({ depositedUsd: d(500), debtUsd: d(0) })).toEqual({ ok: true, all: true, usd: d(500) });
   });
 
-  it("with debt open, only what keeps the position within the cap", () => {
-    // $1,000 deposited, $200 owed: must keep 200 / 0.35 = $571.43 → $428.57 can leave.
+  it("with debt open, only what keeps the position at the 30% withdrawal target", () => {
+    // $1,000 deposited, $200 owed: must keep 200 / 0.30 = $666.67 → $333.33 can leave.
+    // The target sits below the 35% cap so a price tick or a race can't push past it.
     const p = planWithdrawal({ depositedUsd: d(1000), debtUsd: d(200) });
     expect(p.ok).toBe(true);
     if (p.ok) {
       expect(p.all).toBe(false);
-      expect(p.usd.toFixed(2)).toBe("428.57");
+      expect(p.usd.toFixed(2)).toBe("333.33");
     }
   });
 
   it("clamps a request to the safe maximum", () => {
     const p = planWithdrawal({ depositedUsd: d(1000), debtUsd: d(200), requestedUsd: d(900) });
-    expect(p.ok && p.usd.toFixed(2)).toBe("428.57");
+    expect(p.ok && p.usd.toFixed(2)).toBe("333.33");
   });
 
   it("honours a smaller request", () => {
@@ -281,12 +283,40 @@ describe("planWithdrawal — getting shares back (S-8)", () => {
     expect(planWithdrawal({ depositedUsd: d(0), debtUsd: d(0) })).toMatchObject({ ok: false, reason: "nothing-deposited" });
   });
 
+  it("refuses when the position is above the withdrawal target but under the cap", () => {
+    // 320 / 1000 = 32%: under 35%, over the 30% target. Nothing can leave.
+    expect(planWithdrawal({ depositedUsd: d(1000), debtUsd: d(320) })).toMatchObject({ ok: false, reason: "repay-first" });
+  });
+
   it("never leaves the position above the cap", () => {
     for (const [dep, debt] of [[1000, 200], [300, 100], [5000, 1], [350, 122]] as Array<[number, number]>) {
       const p = planWithdrawal({ depositedUsd: d(dep), debtUsd: d(debt) });
       if (p.ok && !p.all) {
-        expect(d(debt).div(d(dep).sub(p.usd)).lte("0.350000001")).toBe(true);
+        expect(d(debt).div(d(dep).sub(p.usd)).lte("0.300000001")).toBe(true);
       }
     }
+  });
+});
+
+describe("withdrawalStillSafe: re-checked at submit against the live position (review M1)", () => {
+  it("passes a withdrawal that still fits under the 35% cap", () => {
+    expect(withdrawalStillSafe({ depositedUsd: d(1000), debtUsd: d(200), withdrawUsd: d("333.33") })).toBe(true);
+  });
+
+  it("refuses the second of two withdrawals built from the same snapshot", () => {
+    // The first $333.33 landed: $666.67 left, $200 owed. Another $333.33 would leave 200 / 333.34 = 60%.
+    expect(withdrawalStillSafe({ depositedUsd: d("666.67"), debtUsd: d(200), withdrawUsd: d("333.33") })).toBe(false);
+  });
+
+  it("refuses a withdrawal after a draw raised the debt", () => {
+    expect(withdrawalStillSafe({ depositedUsd: d(1000), debtUsd: d(300), withdrawUsd: d("333.33") })).toBe(false);
+  });
+
+  it("always allows when nothing is owed", () => {
+    expect(withdrawalStillSafe({ depositedUsd: d(10), debtUsd: d(0), withdrawUsd: d(10) })).toBe(true);
+  });
+
+  it("refuses taking out more than is deposited while owing", () => {
+    expect(withdrawalStillSafe({ depositedUsd: d(100), debtUsd: d(1), withdrawUsd: d(100) })).toBe(false);
   });
 });

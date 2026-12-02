@@ -1,14 +1,22 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { sponsorshipRecord, waitForConfirmation } from "@draw/core";
+import Decimal from "decimal.js";
+import { address } from "@solana/kit";
+import { getObligationSummary, sponsorshipRecord, waitForConfirmation, withdrawalStillSafe } from "@draw/core";
 import { chain } from "@/lib/chain";
+import { publicEnv } from "@/lib/env";
 import { coSignTransaction } from "@/lib/feePayer";
-import { verify } from "@/lib/buildToken";
+import { receiptFor, verify } from "@/lib/buildToken";
 import { resolveMerchant } from "@/lib/merchants";
 import { notifyMerchant } from "@/lib/webhooks";
 import { handleApiError, jsonError } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
+
+// The route waits up to 45s for confirmation. Without this, a host with a
+// 10-15s default limit kills it mid-wait and the merchant is never told
+// (review M3). Anything that still times out gets a receipt; see /api/tx/status.
+export const maxDuration = 60;
 
 const bodySchema = z.object({
   /** Base64 wire transaction, already signed by the user's wallet. */
@@ -59,6 +67,27 @@ export async function POST(request: NextRequest) {
     const { claims } = check;
 
     const { rpc } = chain();
+
+    // A partial withdrawal was sized against a snapshot. Re-check it against
+    // the position as it is now, before the fee payer signs, so a second
+    // withdrawal or a draw that landed since can't take the loan above the
+    // 35% cap (review M1).
+    if (claims.kind === "withdraw" && claims.amountMinor) {
+      const now = await getObligationSummary(rpc, address(claims.user), publicEnv.debtMint);
+      const safe = withdrawalStillSafe({
+        depositedUsd: now.depositedUsd,
+        debtUsd: now.borrowedUsd,
+        withdrawUsd: new Decimal(claims.amountMinor).div(100),
+      });
+      if (!safe) {
+        return jsonError(
+          409,
+          "position_changed",
+          "Your position changed since this was prepared, and taking these shares out now would leave your loan above Draw's limit. Nothing was taken out. Please start again.",
+        );
+      }
+    }
+
     const signed = await coSignTransaction(parsed.data.transaction);
 
     const simulation = await rpc
@@ -140,6 +169,9 @@ export async function POST(request: NextRequest) {
       // "confirmed", or "timeout" when we stopped waiting and the outcome is
       // not yet known. The client says so instead of claiming success.
       status: outcome,
+      // On timeout: hand the client a receipt. Posting it to /api/tx/status
+      // finishes the job (merchant webhook, ledger) once it confirms.
+      receipt: outcome === "timeout" ? receiptFor(signature, claims) : null,
       computeUnits: simulation.value.unitsConsumed?.toString() ?? null,
       // Whether the shop has been told yet. The payment stands either way.
       notified,

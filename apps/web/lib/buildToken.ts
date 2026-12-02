@@ -3,8 +3,11 @@ import "server-only";
 import {
   deriveBuildTokenKey,
   issueBuildToken,
+  issueReceipt,
   verifyBuildToken,
+  verifyReceipt,
   type BuildClaims,
+  type ReceiptResult,
   type VerifyResult,
 } from "@draw/core";
 import { serverEnv } from "./env";
@@ -29,4 +32,12 @@ export function issueFor(
 
 export function verify(token: string, signedWireBase64: string): VerifyResult {
   return verifyBuildToken(key(), token, signedWireBase64);
+}
+
+export function receiptFor(signature: string, claims: BuildClaims): string {
+  return issueReceipt(key(), signature, claims);
+}
+
+export function readReceipt(token: string): ReceiptResult {
+  return verifyReceipt(key(), token);
 }

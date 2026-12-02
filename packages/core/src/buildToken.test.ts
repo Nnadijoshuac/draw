@@ -20,7 +20,10 @@ import {
   BUILD_TOKEN_TTL_SECONDS,
   deriveBuildTokenKey,
   issueBuildToken,
+  issueReceipt,
   messageHashOf,
+  RECEIPT_TTL_SECONDS,
+  verifyReceipt,
   verifyBuildToken,
   type BuildClaims,
 } from "./buildToken";
@@ -128,5 +131,46 @@ describe("build tokens (safety checklist S-1)", () => {
   it("hashes the message only, so signatures don't change it", async () => {
     const { built, user } = await scenario();
     expect(messageHashOf(await signAs(built, user))).toBe(messageHashOf(built));
+  });
+});
+
+describe("receipts: finishing a payment after the submit wait timed out (review M3)", () => {
+  const claims: BuildClaims = {
+    kind: "draw",
+    user: "4D939xuRkkNst6KGTArf1bQWfvvQL2Ec5hrJGTxrbLPc",
+    sessionId: "s1",
+    merchantOrigin: "https://shop.test",
+    amountMinor: 4000,
+    lastValidBlockHeight: "100",
+    messageHash: "ab".repeat(32),
+    issuedAt: 1_000,
+  };
+
+  it("round-trips the signature and the build-time claims", () => {
+    const token = issueReceipt(KEY, "SIG", claims, 2_000);
+    const result = verifyReceipt(KEY, token, 2_000 + 60);
+    expect(result).toEqual({ ok: true, signature: "SIG", claims });
+  });
+
+  it("rejects an edited receipt (different amount)", () => {
+    const token = issueReceipt(KEY, "SIG", claims, 2_000);
+    const [payload, mac] = token.split(".") as [string, string];
+    const body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    body.claims.amountMinor = 999_999;
+    const forged = `${Buffer.from(JSON.stringify(body)).toString("base64url")}.${mac}`;
+    expect(verifyReceipt(KEY, forged, 2_000)).toMatchObject({ ok: false, reason: "bad-signature" });
+  });
+
+  it("expires", () => {
+    const token = issueReceipt(KEY, "SIG", claims, 2_000);
+    expect(verifyReceipt(KEY, token, 2_000 + RECEIPT_TTL_SECONDS + 1)).toMatchObject({ ok: false, reason: "expired" });
+  });
+
+  it("a build token is not a receipt, and a receipt is not a build token", async () => {
+    const { built: wire } = await scenario();
+    const build = issueBuildToken(KEY, wire, { kind: "draw", user: claims.user, lastValidBlockHeight: "1" }, 2_000);
+    expect(verifyReceipt(KEY, build, 2_000).ok).toBe(false);
+    const receipt = issueReceipt(KEY, "SIG", claims, 2_000);
+    expect(verifyBuildToken(KEY, receipt, wire, 2_000).ok).toBe(false);
   });
 });

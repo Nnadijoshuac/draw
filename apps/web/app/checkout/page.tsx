@@ -157,9 +157,25 @@ function Checkout() {
       const submitted = await submitRes.json();
       if (!submitRes.ok) throw new Error(submitted.error ?? "Payment failed");
       if (submitted.status === "timeout") {
-        throw new Error(
-          "Your payment was sent but isn't confirmed yet. Check your portfolio in a minute before trying again.",
-        );
+        // Keep checking for two more minutes. The receipt lets the server tell
+        // the merchant once it confirms, even though submit stopped waiting.
+        let finished = false;
+        for (let i = 0; i < 24 && !finished && submitted.receipt; i++) {
+          await new Promise((r) => setTimeout(r, 5_000));
+          const statusRes = await fetch("/api/tx/status", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ receipt: submitted.receipt }),
+          });
+          const status = await statusRes.json();
+          if (status.status === "failed") throw new Error("That payment failed on the network. Nothing was charged.");
+          finished = status.status === "confirmed";
+        }
+        if (!finished) {
+          throw new Error(
+            "Your payment was sent but isn't confirmed yet. Check your portfolio in a minute before trying again.",
+          );
+        }
       }
 
       setSignature(submitted.signature);

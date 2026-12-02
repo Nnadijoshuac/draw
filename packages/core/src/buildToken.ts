@@ -122,3 +122,68 @@ export function verifyBuildToken(
 
   return { ok: true, claims };
 }
+
+/**
+ * Receipts: when submit stops waiting before a payment confirms, the client
+ * gets a receipt binding the signature that was sent to the build-time claims.
+ * /api/tx/status checks the signature later and, once confirmed, tells the
+ * merchant (independent review, M3). Stateless, like build tokens, and signed
+ * under a separate domain so neither can stand in for the other.
+ */
+export const RECEIPT_TTL_SECONDS = 24 * 60 * 60;
+
+interface ReceiptBody {
+  t: "receipt";
+  signature: string;
+  claims: BuildClaims;
+  issuedAt: number;
+}
+
+function receiptMac(key: Buffer, payload: string): Buffer {
+  return createHmac("sha256", key).update("draw/receipt/v1\0").update(payload).digest();
+}
+
+export function issueReceipt(
+  key: Buffer,
+  signature: string,
+  claims: BuildClaims,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): string {
+  const body: ReceiptBody = { t: "receipt", signature, claims, issuedAt: nowSeconds };
+  const payload = Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
+  return `${payload}.${receiptMac(key, payload).toString("base64url")}`;
+}
+
+export type ReceiptResult =
+  | { ok: true; signature: string; claims: BuildClaims }
+  | { ok: false; reason: "malformed" | "bad-signature" | "expired" };
+
+export function verifyReceipt(
+  key: Buffer,
+  token: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): ReceiptResult {
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return { ok: false, reason: "malformed" };
+  const [payload, given] = parts as [string, string];
+
+  const expected = receiptMac(key, payload);
+  const presented = Buffer.from(given, "base64url");
+  if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
+    return { ok: false, reason: "bad-signature" };
+  }
+
+  let body: ReceiptBody;
+  try {
+    body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as ReceiptBody;
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  if (body.t !== "receipt" || typeof body.signature !== "string" || !body.claims) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (typeof body.issuedAt !== "number" || nowSeconds - body.issuedAt > RECEIPT_TTL_SECONDS) {
+    return { ok: false, reason: "expired" };
+  }
+  return { ok: true, signature: body.signature, claims: body.claims };
+}

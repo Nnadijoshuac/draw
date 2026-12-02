@@ -39,11 +39,35 @@ export async function waitForConfirmation(
       }
     } else {
       const height = await rpc.getBlockHeight({ commitment: "confirmed" } as never).send();
-      if (BigInt(height) > lastValidBlockHeight) return "expired";
+      if (BigInt(height) > lastValidBlockHeight) {
+        // A lagging node's recent-status cache can miss a transaction that did
+        // land. "Expired" tells the user to pay again, so look in history once
+        // before saying it (independent review, minor 3).
+        const final = await checkSignature(rpc, signature);
+        if (final === "confirmed" || final === "failed") return final;
+        return "expired";
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 
   return "timeout";
+}
+
+export type SignatureState = "confirmed" | "failed" | "pending" | "unknown";
+
+/**
+ * One look-up of a signature, searching history. Used after a submit timed
+ * out, to finish the payment (tell the merchant) once it has confirmed.
+ */
+export async function checkSignature(rpc: ConfirmRpc, signature: string): Promise<SignatureState> {
+  const { value } = await rpc
+    .getSignatureStatuses([signature as Signature], { searchTransactionHistory: true } as never)
+    .send();
+  const status = value[0];
+  if (!status) return "unknown";
+  if (status.err) return "failed";
+  if (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized") return "confirmed";
+  return "pending";
 }

@@ -92,6 +92,10 @@ export async function POST(request: NextRequest) {
         kind: "withdraw",
         user: owner,
         sessionId: "withdraw",
+        // Cents of collateral value, rounded up, so submit's re-check against
+        // the live position errs on the side of refusing (review M1).
+        // Omitted for "everything", which Kamino itself refuses while owing.
+        ...(plan.all ? {} : { amountMinor: Number(plan.usd.mul(100).ceil().toFixed(0)) }),
         lastValidBlockHeight: built.lastValidBlockHeight.toString(),
       }),
       sizeBytes: built.sizeBytes,
